@@ -229,3 +229,29 @@ export function actionAvailability(meta: ModuleMeta, row: EntryRow): ActionAvail
 export function isEditable(meta: ModuleMeta, row: EntryRow): boolean {
   return String(row.status) === meta.statuses[0]
 }
+
+/** 工作台顶部的三张指标卡：总数、第二状态的数量、终态的数量。 */
+export function moduleStats(
+  meta: ModuleMeta,
+  rows: EntryRow[],
+  total: number,
+): { label: string; value: number }[] {
+  const second = meta.statuses[1]
+  const terminal = meta.statuses[meta.statuses.length - 1]
+  return [
+    { label: meta.metrics[0], value: total },
+    { label: meta.metrics[1], value: rows.filter((row) => String(row.status) === second).length },
+    { label: meta.metrics[2], value: rows.filter((row) => String(row.status) === terminal).length },
+  ]
+}
+
+/** 状态图例：每个状态在当前页里有多少条。 */
+export function statusCounts(
+  meta: ModuleMeta,
+  rows: EntryRow[],
+): { status: string; count: number }[] {
+  return meta.statuses.map((status) => ({
+    status,
+    count: rows.filter((row) => String(row.status) === status).length,
+  }))
+}

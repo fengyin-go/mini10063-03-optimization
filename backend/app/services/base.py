@@ -125,12 +125,12 @@ class BaseModuleService:
         allowed = self.ALLOWED_FROM.get(action)
         if allowed and entry.get("status") not in allowed:
             return None, f"{self.ENTITY}当前为「{entry.get('status')}」，不能执行「{action}」"
-        for field in self.LIST_FIELDS:
-            if field in values:
-                entry[field] = values[field]
-        problem = self.validate_action(entry, action, target, remark, values)
+        # 补录字段先只在候选视图里生效；校验不通过时原记录一个字段都不能变。
+        staged = {field: values[field] for field in self.LIST_FIELDS if field in values}
+        problem = self.validate_action({**entry, **staged}, action, target, remark, values)
         if problem:
             return None, problem
+        entry.update(staged)
         entry["status"] = target
         entry["revision"] = int(entry.get("revision", 1)) + 1
         entry["pending"] = target != self.STATUS_ORDER[-1]

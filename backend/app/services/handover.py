@@ -64,8 +64,6 @@ class HandoverService(BaseModuleService):
                 return "确认接收前必须写明接收人"
             return None
         if action == "撤回交接":
-            if entry.get("status") == "已确认":
-                return "交接已确认，责任已转移，不能再撤回"
             if len(str(remark or "").strip()) < 4:
                 return "撤回交接必须写明不少于四个字的撤回原因"
             return None

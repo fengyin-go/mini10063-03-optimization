@@ -12,6 +12,11 @@ CODE_RE = re.compile(r"^METH-\d{4}$")
 VERSION_RE = re.compile(r"^v\d+$")
 
 
+def _version_number(value: Any) -> int:
+    text = str(value or "").strip()
+    return int(text[1:]) if VERSION_RE.match(text) else 0
+
+
 class MethodService(BaseModuleService):
     MODULE = "method"
     ENTITY = "方法"
@@ -53,16 +58,13 @@ class MethodService(BaseModuleService):
 
     def validate_action(self, entry: dict[str, Any], action: str, target: str, remark: str, values: dict[str, Any]) -> str | None:
         if action == "发布方法":
-            current = [
-                row["方法编号"] for row in store.rows("method")
-                if row.get("方法名称") == entry["方法名称"]
-                and row.get("status") == "已发布"
-                and row["id"] != entry["id"]
-            ]
-            if current:
+            current = self._current_published(entry)
+            if current is None:
+                return None
+            if _version_number(entry.get("版本号")) <= _version_number(current.get("版本号")):
                 return (
-                    f"方法「{entry['方法名称']}」已有已发布版本 {'、'.join(current)}，"
-                    "发布新版前请先把旧版标记为已替代"
+                    f"方法「{entry['方法名称']}」现行版本是 {current['方法编号']} "
+                    f"{current.get('版本号')}，新版本号必须高于现行版本"
                 )
             return None
         if action == "停用方法":
@@ -78,6 +80,15 @@ class MethodService(BaseModuleService):
             if successor and store.find_by("method", "方法编号", successor) is None:
                 return f"替代方法 {successor} 没有登记过"
             return None
+        return None
+
+    def _current_published(self, entry: dict[str, Any]) -> dict[str, Any] | None:
+        for row in store.rows("method"):
+            if row.get("方法名称") != entry["方法名称"]:
+                continue
+            if row["id"] == entry["id"] or row.get("status") != "已发布":
+                continue
+            return row
         return None
 
     def after_action(self, entry: dict[str, Any], action: str, target: str, remark: str, values: dict[str, Any]) -> None:

@@ -44,6 +44,14 @@ def find(key: str, field: str, value: str) -> dict:
     return row
 
 
+def patch(key: str, field: str, value: str, **changes) -> None:
+    """测试夹具：在事务里把记录摆到待测的前置状态（业务接口不允许改已生效的字段）。"""
+    with store.transaction(key):
+        row = store.find_by(key, field, value)
+        assert row is not None, f"{key}.{field}={value} 不存在"
+        row.update(changes)
+
+
 class FlowTestCase(unittest.TestCase):
     def setUp(self) -> None:
         reset_store()
@@ -90,7 +98,7 @@ class FlowTestCase(unittest.TestCase):
         entry, message = tasks.run_action(task["id"], "派发任务")
         self.assertIsNone(entry)
         self.assertIn("执行人", message)
-        task["执行人"] = "赵宁"
+        patch("task", "任务编号", "TASK-0003", 执行人="赵宁")
         entry, message = tasks.run_action(task["id"], "派发任务")
         self.assertEqual(entry["status"], "已派发", message)
         project = find("project", "课题编号", "PROJ-0002")
@@ -114,18 +122,28 @@ class FlowTestCase(unittest.TestCase):
 
     def test_sample_registration_respects_task_quota(self):
         samples = service("sample")
-        task = find("task", "任务编号", "TASK-0001")
+        self.assertEqual(find("task", "任务编号", "TASK-0002")["采样数量"], "4")
+        for index in (10, 11, 12):
+            entry, message = samples.create_entry({
+                "样本编号": f"SAMP-00{index}",
+                "任务编号": "TASK-0002",
+                "样本类型": "水样",
+                "采集时间": "2026-06-08",
+                "采样人": "陈野",
+                "保存条件": "冷藏",
+            })
+            self.assertIsNotNone(entry, message)
         entry, message = samples.create_entry({
-            "样本编号": "SAMP-0010",
-            "任务编号": "TASK-0001",
+            "样本编号": "SAMP-0013",
+            "任务编号": "TASK-0002",
             "样本类型": "水样",
-            "采集时间": "2026-05-12",
+            "采集时间": "2026-06-08",
             "采样人": "陈野",
             "保存条件": "冷藏",
         })
         self.assertIsNone(entry)
         self.assertIn("已收齐", message)
-        self.assertEqual(task["采样数量"], "2")
+        self.assertEqual(store.count_by("sample", 任务编号="TASK-0002"), 4)
 
     # ---------------------------------------------------------- 接收与存储
     def test_accept_opens_storage_slot_and_reject_opens_abnormal(self):
@@ -139,12 +157,19 @@ class FlowTestCase(unittest.TestCase):
         self.assertIsNone(entry)
         self.assertIn("拒收理由", message)
 
-        order["拒收理由"] = "瓶盖松动且标签无法辨认"
+        patch("receive", "接收单号", "RECE-0003", 拒收理由="瓶盖松动且标签无法辨认")
         entry, message = receives.run_action(order["id"], "拒收样本")
         self.assertEqual(entry["status"], "已拒收", message)
         sample = find("sample", "样本编号", "SAMP-0003")
         self.assertTrue(sample["abnormal"])
-        self.assertEqual(store.count_by("abnormal", 样本编号="SAMP-0003", 发生环节="样本接收"), 1)
+        opened = [
+            row for row in store.rows("abnormal")
+            if "RECE-0003" in str(row.get("备注") or "")
+        ]
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(opened[0]["发生环节"], "样本接收")
+        self.assertEqual(opened[0]["status"], "待处理")
+        self.assertEqual(opened[0]["异常类型"], "标签不清")
 
         second = find("receive", "接收单号", "RECE-0001")
         entry, message = receives.run_action(second["id"], "确认接收")
@@ -153,7 +178,7 @@ class FlowTestCase(unittest.TestCase):
     def test_accept_creates_single_pending_storage_slot(self):
         receives = service("receive")
         order = find("receive", "接收单号", "RECE-0003")
-        order["外观检查"] = "容器完好、标签已补贴"
+        patch("receive", "接收单号", "RECE-0003", 外观检查="容器完好、标签已补贴")
         entry, message = receives.run_action(order["id"], "确认接收")
         self.assertEqual(entry["status"], "已接收", message)
         sample = find("sample", "样本编号", "SAMP-0003")
@@ -167,15 +192,13 @@ class FlowTestCase(unittest.TestCase):
         slot = find("storage", "位置编号", "STOR-0003")
         entry, message = storages.run_action(slot["id"], "办理入库")
         self.assertIsNone(entry)
-        self.assertIn("冷柜编号", message)
-        slot["冷柜编号"] = "CF-01"
-        slot["层架位置"] = "A-02"
-        slot["入库人"] = "吴桐"
+        self.assertIn("入库人", message)
+        patch("storage", "位置编号", "STOR-0003", 入库人="吴桐", 冷柜编号="CF-01", 层架位置="A-02")
         entry, message = storages.run_action(slot["id"], "办理入库")
         self.assertIsNone(entry)
         self.assertIn("已被位置 STOR-0001 占用", message)
 
-        slot["层架位置"] = "B-09"
+        patch("storage", "位置编号", "STOR-0003", 层架位置="B-09")
         entry, message = storages.run_action(slot["id"], "办理入库")
         self.assertEqual(entry["status"], "在库", message)
 
@@ -193,7 +216,7 @@ class FlowTestCase(unittest.TestCase):
         self.assertIn("可办理取出", slot["备注"])
         entry, message = handovers.run_action(order["id"], "撤回交接")
         self.assertIsNone(entry)
-        self.assertIn("不能再撤回", message)
+        self.assertIn("不能执行「撤回交接」", message)
 
     # ---------------------------------------------------------- 检测与质控
     def test_start_testing_needs_free_calibrated_instrument(self):
@@ -214,8 +237,8 @@ class FlowTestCase(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["检测数值"], "0.021")
 
+        patch("item", "项目编号", "ITEM-0002", status="检测中")
         blocked = find("item", "项目编号", "ITEM-0002")
-        blocked["status"] = "检测中"
         entry, message = items.run_action(
             blocked["id"], "登记数值", "", {"检测数值": "0.012", "单位": "mg/L"})
         self.assertIsNone(entry)
@@ -230,7 +253,7 @@ class FlowTestCase(unittest.TestCase):
 
         reset_store()
         record = find("qc", "质控编号", "QC-0003")
-        record["质控结果"] = "91.0"
+        patch("qc", "质控编号", "QC-0003", 质控结果="91.0")
         entry, message = qcs.run_action(record["id"], "判定在控")
         self.assertIsNone(entry)
         self.assertIn("不能判在控", message)
@@ -245,12 +268,33 @@ class FlowTestCase(unittest.TestCase):
 
     def test_method_publish_supersedes_old_version_and_stop_is_blocked(self):
         methods = service("method")
-        draft = find("method", "方法编号", "METH-0003")
-        entry, message = methods.run_action(draft["id"], "发布方法")
-        self.assertIsNone(entry)
-        self.assertIn("已有已发布版本", message)
+        entry, message = methods.create_entry({
+            "方法编号": "METH-0004",
+            "方法名称": "水质重金属电感耦合等离子体质谱法",
+            "版本号": "v3",
+            "适用范围": "水样、土壤",
+            "维护人": "郑楠",
+            "生效日期": "2026-07-01",
+        })
+        self.assertIsNotNone(entry, message)
+        entry, message = methods.run_action(entry["id"], "发布方法")
+        self.assertEqual(entry["status"], "已发布", message)
+        self.assertEqual(find("method", "方法编号", "METH-0001")["status"], "已替代")
 
-        published = find("method", "方法编号", "METH-0001")
+        older, message = methods.create_entry({
+            "方法编号": "METH-0005",
+            "方法名称": "水质重金属电感耦合等离子体质谱法",
+            "版本号": "v1",
+            "适用范围": "水样、土壤",
+            "维护人": "郑楠",
+            "生效日期": "2026-08-01",
+        })
+        self.assertIsNotNone(older, message)
+        entry, message = methods.run_action(older["id"], "发布方法")
+        self.assertIsNone(entry)
+        self.assertIn("新版本号必须高于现行版本", message)
+
+        published = find("method", "方法编号", "METH-0002")
         entry, message = methods.run_action(published["id"], "停用方法")
         self.assertIsNone(entry)
         self.assertIn("仍被在检项目", message)
@@ -263,8 +307,7 @@ class FlowTestCase(unittest.TestCase):
         self.assertIsNone(entry)
         self.assertIn("审核结论", message)
 
-        order["审核人"] = "沈岚"
-        order["审核结论"] = "数值与质控记录不符"
+        patch("result", "结果单号", "RESU-0001", 审核人="沈岚", 审核结论="数值与质控记录不符")
         entry, message = results.run_action(order["id"], "退回结果")
         self.assertIsNone(entry)
         self.assertIn("仍失控", message)
@@ -282,7 +325,7 @@ class FlowTestCase(unittest.TestCase):
             if row["结果单号"] == "RESU-0001" and row["status"] == "待审批"
         ]
         self.assertEqual(len(opened), 1)
-        self.assertEqual(opened[0]["复测原因"], "退回后需重新出值")
+        self.assertEqual(opened[0]["复测单号"], "RETE-0001")
         self.assertEqual(opened[0]["复测项目"], "镉含量")
 
     def test_retest_approval_reopens_item(self):
@@ -307,8 +350,7 @@ class FlowTestCase(unittest.TestCase):
 
         results = service("result")
         order = find("result", "结果单号", "RESU-0001")
-        order["审核人"] = "沈岚"
-        order["审核结论"] = "数值可用"
+        patch("result", "结果单号", "RESU-0001", 审核人="沈岚", 审核结论="数值可用")
         entry, message = results.run_action(order["id"], "通过审核")
         self.assertEqual(entry["status"], "已通过", message)
         returned = find("result", "结果单号", "RESU-0003")
@@ -322,9 +364,9 @@ class FlowTestCase(unittest.TestCase):
         self.assertTrue(entry["签发时间"])
 
         second = find("report", "报告编号", "REPO-0003")
-        second["课题编号"] = "PROJ-0001"
-        second["报告版本"] = "v2"
-        reports.run_action(second["id"], "提交签发")
+        patch("report", "报告编号", "REPO-0003", 课题编号="PROJ-0001", 报告版本="v2")
+        entry, message = reports.run_action(second["id"], "提交签发")
+        self.assertEqual(entry["status"], "待签发", message)
         entry, message = reports.run_action(second["id"], "签发报告", "", {"签发人": "沈岚"})
         self.assertIsNone(entry)
         self.assertIn("已有生效报告", message)
@@ -332,8 +374,7 @@ class FlowTestCase(unittest.TestCase):
     def test_archive_requires_signed_report(self):
         archives = service("archive")
         order = find("archive", "归档单号", "ARCH-0002")
-        order["归档位置"] = "档案室三层"
-        order["归档人"] = "周敏"
+        patch("archive", "归档单号", "ARCH-0002", 归档位置="档案室三层", 归档人="周敏")
         entry, message = archives.run_action(order["id"], "执行归档")
         self.assertIsNone(entry)
         self.assertIn("还没有已签发的报告", message)
@@ -368,7 +409,7 @@ class FlowTestCase(unittest.TestCase):
         reset_store()
         calibrations = service("calibration")
         record = find("calibration", "校准编号", "CALI-0001")
-        record["下次校准日"] = "2026-01-01"
+        patch("calibration", "校准编号", "CALI-0001", 下次校准日="2026-01-01")
         entry, message = calibrations.run_action(record["id"], "标记超期")
         self.assertEqual(entry["status"], "已超期", message)
         self.assertEqual(find("batch", "批次编号", "BATC-0001")["status"], "已中止")
@@ -376,29 +417,102 @@ class FlowTestCase(unittest.TestCase):
 
     def test_calibration_result_must_be_filled(self):
         calibrations = service("calibration")
-        record = find("calibration", "校准编号", "CALI-0002")
+        record, message = calibrations.create_entry({
+            "校准编号": "CALI-0009",
+            "仪器编号": "INST-0002",
+            "校准项目": "灵敏度复校",
+            "校准人": "孙鹏",
+            "下次校准日": "2026-12-01",
+        })
+        self.assertIsNotNone(record, message)
         entry, message = calibrations.run_action(record["id"], "完成校准")
         self.assertIsNone(entry)
         self.assertIn("校准结果", message)
+        entry, message = calibrations.run_action(record["id"], "完成校准", "", {"校准结果": "合格"})
+        self.assertEqual(entry["status"], "已校准", message)
+        self.assertEqual(find("instrument", "仪器编号", "INST-0002")["status"], "空闲")
+
+        failed, message = calibrations.create_entry({
+            "校准编号": "CALI-0010",
+            "仪器编号": "INST-0002",
+            "校准项目": "分辨率复校",
+            "校准人": "孙鹏",
+            "下次校准日": "2026-12-01",
+        })
+        self.assertIsNotNone(failed, message)
+        entry, message = calibrations.run_action(failed["id"], "完成校准", "", {"校准结果": "不合格"})
+        self.assertEqual(entry["status"], "已校准", message)
+        self.assertEqual(find("instrument", "仪器编号", "INST-0002")["status"], "已停用")
 
     # ---------------------------------------------------------- 销毁与留样
     def test_dispose_approval_needs_closed_chain_and_execution_releases(self):
+        sample, message = service("sample").create_entry({
+            "样本编号": "SAMP-0011",
+            "任务编号": "TASK-0002",
+            "样本类型": "水样",
+            "采集时间": "2026-06-08",
+            "采样人": "陈野",
+            "保存条件": "冷藏",
+        })
+        self.assertIsNotNone(sample, message)
+        order, message = service("receive").create_entry({
+            "接收单号": "RECE-0011",
+            "样本编号": "SAMP-0011",
+            "接收人": "吴桐",
+            "接收时间": "2026-06-09",
+            "外观检查": "容器完好",
+        })
+        self.assertIsNotNone(order, message)
+        entry, message = service("receive").run_action(order["id"], "确认接收")
+        self.assertEqual(entry["status"], "已接收", message)
+        slot = find("storage", "样本编号", "SAMP-0011")
+        entry, message = service("storage").run_action(slot["id"], "办理入库", "", {
+            "冷柜编号": "CF-03", "层架位置": "C-01", "入库人": "吴桐", "入库时间": "2026-06-09",
+        })
+        self.assertEqual(entry["status"], "在库", message)
+        keep, message = service("retain").create_entry({
+            "留样编号": "RETA-0011",
+            "样本编号": "SAMP-0011",
+            "留样量": "300",
+            "留样期限": "2027-06-08",
+        })
+        self.assertIsNotNone(keep, message)
+        entry, message = service("retain").run_action(
+            keep["id"], "办理留样", "", {"留样位置": "CF-03/C-01", "管理人": "吴桐"})
+        self.assertEqual(entry["status"], "已留样", message)
+
         disposes = service("dispose")
-        order = find("dispose", "销毁单号", "DISP-0001")
+        order, message = disposes.create_entry({
+            "销毁单号": "DISP-0011",
+            "样本编号": "SAMP-0011",
+            "销毁方式": "高温灭菌",
+            "销毁数量": "1",
+            "申请人": "吴桐",
+        })
+        self.assertIsNotNone(order, message)
         entry, message = disposes.run_action(order["id"], "批准销毁")
         self.assertEqual(entry["status"], "已批准", message)
 
         entry, message = disposes.run_action(order["id"], "执行销毁")
         self.assertEqual(entry["status"], "已销毁", message)
-        self.assertEqual(find("storage", "位置编号", "STOR-0002")["status"], "已释放")
-        self.assertEqual(find("retain", "留样编号", "RETA-0002")["status"], "已处置")
+        self.assertEqual(find("storage", "样本编号", "SAMP-0011")["status"], "已释放")
+        self.assertEqual(find("retain", "留样编号", "RETA-0011")["status"], "已处置")
+        self.assertIn("已按 DISP-0011 销毁", find("sample", "样本编号", "SAMP-0011")["备注"])
 
     def test_dispose_blocked_while_items_are_open(self):
         disposes = service("dispose")
-        order = find("dispose", "销毁单号", "DISP-0003")
+        order, message = disposes.create_entry({
+            "销毁单号": "DISP-0004",
+            "样本编号": "SAMP-0001",
+            "销毁方式": "焚烧",
+            "销毁数量": "1",
+            "申请人": "吴桐",
+        })
+        self.assertIsNotNone(order, message)
         entry, message = disposes.run_action(order["id"], "批准销毁")
         self.assertIsNone(entry)
         self.assertIn("不能批准销毁", message)
+        self.assertEqual(find("dispose", "销毁单号", "DISP-0004")["status"], "待审批")
 
     def test_retain_slot_is_exclusive_and_disposal_needs_approval(self):
         retains = service("retain")
@@ -450,7 +564,7 @@ class FlowTestCase(unittest.TestCase):
         entry, message = abnormals.run_action(order["id"], "闭环异常")
         self.assertIsNone(entry)
         self.assertIn("处理结论", message)
-        order["处理结论"] = "复测结果一致，异常解除"
+        patch("abnormal", "异常单号", "ABNO-0001", 处理结论="复测结果一致，异常解除")
         entry, message = abnormals.run_action(order["id"], "闭环异常")
         self.assertEqual(entry["status"], "已闭环", message)
         self.assertFalse(find("sample", "样本编号", "SAMP-0001")["abnormal"])

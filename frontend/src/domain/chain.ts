@@ -49,3 +49,17 @@ export function describeBlockers(view: ChainView): string {
   if (!view.blockers.length) return '当前没有卡点，样本可以继续往下走'
   return view.blockers.join('；')
 }
+
+/** 链路弹窗顶上那行汇总数字。 */
+export function chainStatLine(
+  view: ChainView | null,
+): { total: number; filled: number; pending: number; abnormal: number } {
+  if (!view) return { total: 0, filled: 0, pending: 0, abnormal: 0 }
+  const progress = chainProgress(view)
+  return {
+    total: progress.total,
+    filled: progress.filled,
+    pending: progress.pending,
+    abnormal: progress.abnormal,
+  }
+}
