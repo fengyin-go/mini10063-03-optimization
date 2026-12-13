@@ -1,6 +1,13 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type {
+  ActionResult,
+  ChainView,
+  EntryRow,
+  ModuleSnapshot,
+  OverviewResult,
+  PageResult,
+} from '@/data/types'
 
 export { moduleMeta }
 
@@ -34,14 +41,30 @@ export async function createEntry(
   return await response.json()
 }
 
+/** 改字段：带上读到的版本号，版本落后时服务端会拒绝而不是覆盖别人的修改。 */
+export async function updateEntry(
+  key: string,
+  id: number,
+  values: Record<string, string>,
+  revision: number | null,
+): Promise<ActionResult> {
+  const response = await request(`/api/${key}/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ values, expected_revision: revision }),
+  })
+  return await response.json()
+}
+
 export async function runAction(
   key: string,
   id: number,
   action: string,
+  remark = '',
+  values: Record<string, string> = {},
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, remark, values }),
   })
   return await response.json()
 }
@@ -67,4 +90,17 @@ export async function loadOverview(): Promise<OverviewResult> {
   const response = await request('/api/overview')
   if (!response.ok) throw new Error('运营概览读取失败')
   return await response.json()
+}
+
+export async function loadModuleSnapshots(): Promise<ModuleSnapshot[]> {
+  const response = await request('/api/modules')
+  if (!response.ok) throw new Error('模块汇总读取失败')
+  const payload = (await response.json()) as { modules: ModuleSnapshot[] }
+  return payload.modules
+}
+
+export async function loadSampleChain(sampleCode: string): Promise<ChainView> {
+  const response = await request(`/api/chain/${encodeURIComponent(sampleCode)}`)
+  if (!response.ok) throw new Error('样本流转记录读取失败')
+  return (await response.json()) as ChainView
 }

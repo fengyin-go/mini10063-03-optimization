@@ -10,15 +10,18 @@
 ```text
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
-│   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
-│   ├── src/data/modules.ts              18个业务模块配置
-│   ├── src/api/              统一请求封装
-│   └── vite.config.ts        dev server 配置（open: false）
+│   ├── src/views/WorkbenchView.vue  全部模块共享工作台
+│   ├── src/data/modules.ts          20个业务模块的字段、状态与动作
+│   ├── src/domain/                  流转规则、提交预检、链路解读与冲突提示
+│   ├── src/api/                     统一请求封装
+│   └── vite.config.ts               dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
-│   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/resource.py  通用查询/导出/登记/改字段/动作接口
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
-│   ├── app/services/base.py     共享服务骨架
-│   └── app/store.py          内存数据仓库与示例数据
+│   ├── app/services/base.py     状态机、幂等重放与跨模块读写骨架
+│   ├── app/services/chain.py    样本全链路视图与卡点
+│   ├── app/store.py             多模块事务与示例数据
+│   └── tests/test_flow.py       跨模块业务链路断言
 ├── .gitignore
 └── docker-compose.yml
 ```
@@ -46,6 +49,13 @@ npm run dev
 前端默认监听 `http://127.0.0.1:5193/`，dev server 不会自动打开浏览器，
 需要自己访问。`/api` 由 vite 代理到后端 `http://127.0.0.1:8020`。
 
+### 测试
+
+```bash
+cd backend
+python3 -m unittest discover -s tests -v
+```
+
 ## 业务模块
 
 | 模块 | 目录 | 业务对象 | 主要字段 |
@@ -71,9 +81,24 @@ npm run dev
 | 设备校准 | `calibration` | 校准记录 | 校准编号、仪器编号、校准项目 |
 | 归档单 | `archive` | 归档单 | 归档单号、课题编号、归档内容 |
 
+## 主要业务链路
+
+1. 课题立项自动派生一张待派发的采样任务；重复立项不会派生第二张。
+2. 采样任务派发要占用课题经费额度，超出额度会拒绝并给出缺口；完成任务要求样本收齐。
+3. 样本登记受任务的采样数量约束，样本类型与保存条件必须在允许范围内。
+4. 接收单确认接收会回写样本状态并开出一个待入库的存储位；拒收会开异常单。
+5. 检测项目开始检测要占用一台空闲且校准合格的仪器，登记数值必须有在控的质控记录。
+6. 质控失控会暂停对应项目出值并开异常单，处理失控后才解除限制。
+7. 结果单退回会把检测项目打回检测中，发起复测会派生一张待审批的复测单。
+8. 报告提交签发要求课题下的结果单全部通过，签发后同一课题只留一份生效报告。
+9. 设备校准超期会中止挂在该仪器上的运行批次，并阻止新的排程。
+10. 样本销毁批准前要确认检测与审核都已收口，执行后释放存储位并处置留样。
+
 ## 约定
 
-- 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。
-- 各模块的校验和状态流转位于对应的服务文件中。
+- 全部模块共享 `frontend/src/views/WorkbenchView.vue` 和一套资源路由。
+- 各模块的校验和状态流转位于对应的服务文件中，路由层不做业务判断。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
-- 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+- 同一业务键重复登记按原记录返回；同一目标状态重复送达不重复执行副作用。
+- 改字段要带上读到的版本号，版本落后会被拒绝而不是覆盖别人的修改。
+- 记录离开初始状态后字段锁定，只能通过动作推进。
